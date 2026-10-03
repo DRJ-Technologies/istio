@@ -51,6 +51,9 @@ export VERSION
 # Base version of Istio image to use
 BASE_VERSION ?= 1.31-2026-11-26T19-03-21
 ISTIO_BASE_REGISTRY ?= docker.io/istio
+# Full references take precedence over the registry/tag defaults for these bases.
+ISTIO_IPTABLES_BASE_IMAGE ?= docker.io/istio/iptables@sha256:3087781bdcf6108d0c8387cb7a5bb06b5d71ba118d733fba67bb81a1f3985ab9
+ISTIO_DISTROLESS_BASE_IMAGE ?= docker.io/istio/distroless@sha256:fc5026ebcb62a9b0748427d51e585816453b00f6f002d8eb42680b165b92fcc7
 
 export GO111MODULE ?= on
 export GOPROXY ?= https://proxy.golang.org
