@@ -255,12 +255,20 @@ spec:
 {{- toYaml .Values.gateways.seccompProfile | nindent 12 }}
 {{- end }}
         volumeMounts:
+        {{- with (index .ProxyConfig.ProxyMetadata "SPIFFE_BUNDLE_MAP_PATH") }}
+        - name: istio-trust-domains
+          mountPath: {{ directory . | quote }}
+          readOnly: true
+        {{- end }}
         - mountPath: /var/run/secrets/workload-spiffe-uds
           name: workload-socket
         - mountPath: /var/run/secrets/istio
           name: istiod-ca-cert
         - mountPath: /var/run/secrets/istio/crl
           name: istio-ca-crl
+          {{- if (index .ProxyConfig.ProxyMetadata "SPIFFE_BUNDLE_MAP_PATH") }}
+          readOnly: true
+          {{- end }}
         - mountPath: /var/lib/istio/data
           name: istio-data
         - mountPath: /etc/istio/proxy
@@ -270,6 +278,15 @@ spec:
         - mountPath: /etc/istio/pod
           name: istio-podinfo
       volumes:
+      {{- with (index .ProxyConfig.ProxyMetadata "SPIFFE_BUNDLE_MAP_PATH") }}
+      - name: istio-trust-domains
+        configMap:
+          name: istio-trust-domains
+          optional: true
+          items:
+          - key: spiffe-bundle-map.json
+            path: {{ base . | quote }}
+      {{- end }}
       - emptyDir:
         name: workload-socket
       - emptyDir:
@@ -411,4 +428,3 @@ spec:
   selector:
     matchLabels:
       gateway.networking.k8s.io/gateway-name: {{.Name|quote}}
-
