@@ -1,0 +1,7 @@
+{
+  "go": "go1.26.11",
+  "distroless_base": "docker.io/istio/distroless@sha256:fc5026ebcb62a9b0748427d51e585816453b00f6f002d8eb42680b165b92fcc7",
+  "buildx": "v0.30.1",
+  "proxy_sha": "1fe395f93c921b52ee8cac6c47094806b5e6f4fc",
+  "ztunnel_sha": "fdc063868403d5060174b788b47ef1e1db954088"
+}

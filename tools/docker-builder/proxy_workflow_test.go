@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -146,7 +147,8 @@ func TestNativeProxyWorkflowTransport(t *testing.T) {
 		On          map[string]any
 		Permissions map[string]string
 		Jobs        map[string]struct {
-			If, Needs      string
+			If             string
+			Needs          []string
 			Permissions    map[string]string
 			TimeoutMinutes int `json:"timeout-minutes"`
 			Strategy       struct {
@@ -172,17 +174,20 @@ func TestNativeProxyWorkflowTransport(t *testing.T) {
 	if len(workflow.On) != 1 || workflow.On["workflow_dispatch"] == nil || workflow.Permissions["contents"] != "read" {
 		t.Fatal("proxy compilation must remain manual and use only read access")
 	}
-	if workflow.Jobs["build"].Needs != "proxy" {
-		t.Fatal("components must wait for both native proxy jobs")
+	if !slices.Equal(workflow.Jobs["build"].Needs, []string{"release", "proxy"}) {
+		t.Fatal("components must wait for release and native proxy jobs")
 	}
 	if workflow.Jobs["proxy"].TimeoutMinutes != 360 {
 		t.Fatal("native proxy job must retain the hosted six-hour maximum")
 	}
-	if workflow.Jobs["proxy"].If != "github.ref == 'refs/heads/main' && inputs.proxy_run_id == ''" {
+	if workflow.Jobs["proxy"].If != "!cancelled() && ((github.ref == 'refs/heads/main' && inputs.proxy_run_id == '') || "+
+		"(needs.release.result == 'success' && needs.release.outputs.mode == 'full'))" {
 		t.Fatal("native proxy must use main and run unless a pilot-only build references one")
 	}
-	if workflow.Jobs["build"].If != "!cancelled() && github.ref == 'refs/heads/main' && "+
-		"(needs.proxy.result == 'success' || (needs.proxy.result == 'skipped' && inputs.proxy_run_id != ''))" {
+	if strings.Join(strings.Fields(workflow.Jobs["build"].If), " ") != "!cancelled() && "+
+		"((github.ref == 'refs/heads/main' && (needs.proxy.result == 'success' || (needs.proxy.result == 'skipped' && inputs.proxy_run_id != ''))) || "+
+		"(needs.release.result == 'success' && ((needs.release.outputs.mode == 'attested' && needs.proxy.result == 'skipped') || "+
+		"(needs.release.outputs.mode == 'full' && needs.proxy.result == 'success'))))" {
 		t.Fatal("components must use main and a successful proxy, or skip it only for a referenced pilot-only build")
 	}
 	if len(workflow.Jobs["build"].Permissions) != 2 || workflow.Jobs["build"].Permissions["contents"] != "read" ||
@@ -244,7 +249,7 @@ func TestNativeProxyWorkflowTransport(t *testing.T) {
 		if strings.HasPrefix(step.Uses, "actions/download-artifact@") {
 			name := step.With["name"]
 			if step.With["path"] != "${{ runner.temp }}/"+name || step.With["github-token"] != "" || step.With["run-id"] != "" ||
-				step.If != "inputs.proxy_run_id == ''" {
+				step.If != "needs.proxy.result == 'success'" {
 				t.Fatal("download must select its own run's matching artifact without credentials")
 			}
 			downloads[name] = true
