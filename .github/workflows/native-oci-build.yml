@@ -13,13 +13,69 @@ name: Native OCI build
           artifacts initialize the build. Empty builds every component.
         required: false
         default: ''
+      release_full_build:
+        description: Build the native proxy from source for a release Pilot
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  release:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      mode: ${{ steps.release.outputs.mode }}
+      go: ${{ steps.release.outputs.go }}
+      base: ${{ steps.release.outputs.base }}
+      proxy: ${{ steps.release.outputs.proxy }}
+      ztunnel: ${{ steps.release.outputs.ztunnel }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release ref and inputs
+        id: release
+        env:
+          INPUT_ARTIFACT_TAG: ${{ inputs.artifact_tag }}
+          PROXY_RUN_ID: ${{ inputs.proxy_run_id }}
+          RELEASE_FULL_BUILD: ${{ inputs.release_full_build }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch='refs/heads/release-1.31.1-drj.3'
+          stem="${INPUT_ARTIFACT_TAG%-distroless}"
+          if [[ ! "$INPUT_ARTIFACT_TAG" =~ ^1\.31\.1-drj\.3-r\.[1-9][0-9]*-distroless$ ||
+                ( "$GITHUB_REF" != "$branch" && "$GITHUB_REF" != "refs/tags/$stem" ) ||
+                -n "$PROXY_RUN_ID" ]]; then
+            echo 'Expected a release ref, its matching distroless tag, and no proxy run override' >&2
+            exit 1
+          fi
+          test "$(git rev-parse "refs/tags/$stem^{commit}")" = "$GITHUB_SHA"
+          python3 tools/docker-builder/release_series.py "$GITHUB_SHA" \
+            "$(git rev-parse refs/remotes/origin/main)" \
+            "$(git rev-parse refs/remotes/origin/release-1.31.1-drj.3)"
+          pins=.github/drj-release-inputs.json
+          python3 -B tools/docker-builder/release_pilot.py "$pins" check-dependencies
+          mode=attested
+          if [[ "$RELEASE_FULL_BUILD" == true ]]; then mode=full; fi
+          {
+            printf 'mode=%s\n' "$mode"
+            printf 'go=%s\n' "$(jq -er '.go | ltrimstr("go")' "$pins")"
+            printf 'base=%s\n' "$(jq -er '.distroless_base' "$pins")"
+            printf 'proxy=%s\n' "$(jq -er '.proxy_sha' "$pins")"
+            printf 'ztunnel=%s\n' "$(jq -er '.ztunnel_sha' "$pins")"
+          } >> "$GITHUB_OUTPUT"
+
   proxy:
-    if: github.ref == 'refs/heads/main' && inputs.proxy_run_id == ''
+    needs: [release]
+    if: >-
+      !cancelled() &&
+      ((github.ref == 'refs/heads/main' && inputs.proxy_run_id == '') ||
+      (needs.release.result == 'success' && needs.release.outputs.mode == 'full'))
     strategy:
       fail-fast: false
       matrix:
@@ -50,7 +106,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: DRJ-Technologies/proxy
-          ref: main
+          ref: ${{ needs.release.outputs.proxy || 'main' }}
           path: proxy
           persist-credentials: false
       - name: Install native proxy host dependencies
@@ -333,11 +389,15 @@ jobs:
           retention-days: 7
 
   build:
-    needs: proxy
+    needs: [release, proxy]
     # A pilot-only build skips the proxy job and reuses a referenced run's.
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
-      (needs.proxy.result == 'success' || (needs.proxy.result == 'skipped' && inputs.proxy_run_id != ''))
+      !cancelled() &&
+      ((github.ref == 'refs/heads/main' &&
+        (needs.proxy.result == 'success' || (needs.proxy.result == 'skipped' && inputs.proxy_run_id != ''))) ||
+      (needs.release.result == 'success' &&
+        ((needs.release.outputs.mode == 'attested' && needs.proxy.result == 'skipped') ||
+         (needs.release.outputs.mode == 'full' && needs.proxy.result == 'success'))))
     permissions:
       contents: read
       actions: read
@@ -356,6 +416,7 @@ jobs:
       CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
       CXX_aarch64_unknown_linux_gnu: aarch64-linux-gnu-g++
       AR_aarch64_unknown_linux_gnu: aarch64-linux-gnu-ar
+      RELEASE_ENVOY_MODE: ${{ needs.release.outputs.mode }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -363,6 +424,7 @@ jobs:
           path: istio
           persist-credentials: false
       - name: Select artifact tag
+        if: github.ref == 'refs/heads/main'
         env:
           INPUT_ARTIFACT_TAG: ${{ inputs.artifact_tag }}
           PROXY_RUN_ID: ${{ inputs.proxy_run_id }}
@@ -382,13 +444,21 @@ jobs:
             exit 1
           fi
           printf 'TAG=%s\n' "$stem" >> "$GITHUB_ENV"
+      - name: Set release Pilot build inputs
+        if: needs.release.result == 'success'
+        env:
+          INPUT_ARTIFACT_TAG: ${{ inputs.artifact_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TAG=%s\nGOTOOLCHAIN=local\n' "${INPUT_ARTIFACT_TAG%-distroless}" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: DRJ-Technologies/ztunnel
-          ref: main
+          ref: ${{ needs.release.outputs.ztunnel || 'main' }}
           path: ztunnel
           persist-credentials: false
-      - name: Check companion main against native dependency
+      - name: Check companion checkout against native dependency
         shell: bash
         run: |
           set -euo pipefail
@@ -398,16 +468,30 @@ jobs:
           git rev-parse HEAD
           git -C "$GITHUB_WORKSPACE/ztunnel" rev-parse HEAD
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: github.ref == 'refs/heads/main'
         with:
           go-version-file: istio/go.mod
           cache: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        if: needs.release.result == 'success'
+        with:
+          go-version: ${{ needs.release.outputs.go }}
+          cache: false
+      - name: Check release Go toolchain
+        if: needs.release.result == 'success'
+        env:
+          RELEASE_GO: ${{ needs.release.outputs.go }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION GOTOOLCHAIN)" = "$(printf 'go%s\nlocal' "$RELEASE_GO")"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: inputs.proxy_run_id == ''
+        if: needs.proxy.result == 'success'
         with:
           name: native-proxy-amd64
           path: ${{ runner.temp }}/native-proxy-amd64
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: inputs.proxy_run_id == ''
+        if: needs.proxy.result == 'success'
         with:
           name: native-proxy-arm64
           path: ${{ runner.temp }}/native-proxy-arm64
@@ -480,6 +564,18 @@ jobs:
             printf 'native-proxy-%s=%s %s\n' "$arch" "$id" "$digest" >> "$RUNNER_TEMP/pilot-inputs.txt"
           done
           cat "$RUNNER_TEMP/pilot-inputs.txt"
+      - name: Download and verify release Envoy
+        if: needs.release.outputs.mode == 'attested'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pins=.github/drj-release-inputs.json
+          download="$RUNNER_TEMP/release-envoy"
+          gh release download "$(jq -er '.envoy.asset_tag' "$pins")" --repo "$GITHUB_REPOSITORY" \
+            --dir "$download" --pattern envoy-amd64 --pattern envoy-arm64 --pattern SHA256SUMS
+          python3 -B tools/docker-builder/release_pilot.py "$pins" verify-envoy "$download" "$RUNNER_TEMP"
       - name: Prepare disposable hosted runner toolchain and storage
         shell: bash
         run: |
@@ -502,6 +598,10 @@ jobs:
           # Upload/download preserves the bytes, but not executable file modes.
           # The native envoy_tar archive retains its executable permission.
           for arch in amd64 arm64; do
+            if [[ "${RELEASE_ENVOY_MODE:-}" == attested ]]; then
+              test -x "$RUNNER_TEMP/native-proxy-extracted-$arch/usr/local/bin/envoy"
+              continue
+            fi
             artifact="$RUNNER_TEMP/native-proxy-$arch"
             extracted="$RUNNER_TEMP/native-proxy-extracted-$arch"
             mkdir "$extracted"
@@ -538,7 +638,8 @@ jobs:
       - name: Build native multiarch OCI layouts
         env:
           OCI_BUILDER: ${{ steps.builder.outputs.name }}
-          BUILD_TARGETS: ${{ inputs.proxy_run_id == '' && 'pilot,proxyv2,install-cni,ztunnel' || 'pilot' }}
+          BUILD_TARGETS: ${{ github.ref == 'refs/heads/main' && inputs.proxy_run_id == '' && 'pilot,proxyv2,install-cni,ztunnel' || 'pilot' }}
+          RELEASE_BASE_IMAGE: ${{ needs.release.outputs.base }}
         shell: bash
         run: |
           set -euo pipefail
@@ -564,9 +665,13 @@ jobs:
           # RunMake varies TARGET_ARCH per build; one explicit path cannot be
           # inherited by both architectures. Consume the real per-arch init outputs.
           unset DEBUG_IMAGE ISTIO_ENVOY_LINUX_RELEASE_PATH ISTIO_ENVOY_LINUX_DEBUG_PATH
+          base_args=()
+          if [[ -n "${RELEASE_ENVOY_MODE:-}" ]]; then
+            base_args=(--distroless-base-image "${RELEASE_BASE_IMAGE:?missing release base image pin}")
+          fi
           ./tools/docker --targets "$BUILD_TARGETS" --variants distroless \
             --architectures linux/amd64,linux/arm64 \
-            --oci-output-dir "$RUNNER_TEMP/istio-oci" --oci-builder "$OCI_BUILDER"
+            --oci-output-dir "$RUNNER_TEMP/istio-oci" --oci-builder "$OCI_BUILDER" "${base_args[@]}"
           check_build_sources
       - name: Record pilot-only inputs
         if: inputs.proxy_run_id != ''
@@ -574,9 +679,18 @@ jobs:
         run: |
           set -euo pipefail
           cp "$RUNNER_TEMP/pilot-inputs.txt" "$RUNNER_TEMP/istio-oci/pilot-inputs.txt"
+      - name: Verify and record release Pilot provenance
+        if: needs.release.result == 'success'
+        env:
+          INPUT_ARTIFACT_TAG: ${{ inputs.artifact_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tools/docker-builder/release_pilot.py .github/drj-release-inputs.json provenance \
+            "$RUNNER_TEMP/istio-oci" "$GITHUB_SHA" "$INPUT_ARTIFACT_TAG" "$RELEASE_ENVOY_MODE" "$RUNNER_TEMP"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: istio-oci-${{ inputs.proxy_run_id != '' && 'pilot-' || '' }}${{ inputs.artifact_tag }}
+          name: istio-oci-${{ (needs.release.result == 'success' || inputs.proxy_run_id != '') && 'pilot-' || '' }}${{ inputs.artifact_tag }}
           path: ${{ runner.temp }}/istio-oci/
           if-no-files-found: error
           compression-level: 0

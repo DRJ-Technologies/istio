@@ -104,7 +104,7 @@ def go_build_info(data):
     return settings
 
 
-def layer_files(ins, layout, manifest, wanted):
+def layer_files(ins, layout, manifest, wanted, forbid_envoy=False):
     found = {}
     for layer in manifest.get("layers", []):
         data = ins.blob(layout, layer.get("digest"))
@@ -116,6 +116,8 @@ def layer_files(ins, layout, manifest, wanted):
             with tarfile.open(fileobj=io.BytesIO(data)) as tar:
                 for member in tar.getmembers():
                     name = member.name.lstrip("./")
+                    if forbid_envoy and name.rstrip("/").rsplit("/", 1)[-1] == "envoy":
+                        ins.check(False, f"{layout.name}: layer {layer.get('digest')} contains {name}")
                     if name in wanted and member.isfile():
                         content = tar.extractfile(member).read()
                         entry = {"sha256": hashlib.sha256(content).hexdigest()}
@@ -129,7 +131,7 @@ def layer_files(ins, layout, manifest, wanted):
     return found
 
 
-def inspect_layout(ins, layout, repo):
+def inspect_layout(ins, layout, repo, forbid_envoy=False):
     try:
         envelope = json.loads((layout / "index.json").read_text())
     except (OSError, ValueError):
@@ -158,11 +160,12 @@ def inspect_layout(ins, layout, repo):
             continue
         config_platform = f'{config.get("os")}/{config.get("architecture")}'
         ins.check(config_platform == name, f"{repo}: {name} image config is {config_platform}")
-        binaries = layer_files(ins, layout, manifest, set(BINARIES[repo]))
+        binaries = layer_files(ins, layout, manifest, set(BINARIES[repo]), forbid_envoy)
         missing = sorted(set(BINARIES[repo]) - set(binaries))
         ins.check(not missing, f"{repo}: {name} image lacks {missing}")
         children.append({"platform": name, "manifest": m.get("digest"), "config_os_arch": config_platform,
-                         "entrypoint": config.get("config", {}).get("Entrypoint"), "binaries": binaries})
+                         "entrypoint": config.get("config", {}).get("Entrypoint"), "binaries": binaries,
+                         "layers": [layer["digest"] for layer in manifest["layers"]]})
     platforms = sorted(c["platform"] for c in children)
     ins.check(platforms == sorted(PLATFORMS), f"{repo}: images for {platforms}, not {sorted(PLATFORMS)}")
     images = {c["manifest"] for c in children}
@@ -191,17 +194,17 @@ def pilot_inputs(ins, root):
     return inputs
 
 
-def inspect(root, label):
+def inspect(root, label, release=None):
     ins = Inspection(label)
     report = {}
     if not ins.check(root.is_dir(), f"{root} is not a directory"):
         return ins, report, None
-    inputs = pilot_inputs(ins, root)
+    inputs = release if release is not None else pilot_inputs(ins, root)
     repos = [r for r in REPOS if (root / r).exists()]
     expected = ["pilot"] if inputs is not None else REPOS
     ins.check(repos == expected, f"holds {repos}; a {'pilot-only' if inputs is not None else 'full'} artifact holds {expected}")
     for repo in repos:
-        layout = inspect_layout(ins, root / repo, repo)
+        layout = inspect_layout(ins, root / repo, repo, forbid_envoy=release is not None)
         if layout is not None:
             report[repo] = layout
     go = [(repo, c["platform"], name, b) for repo, r in report.items() for c in r["children"]
@@ -212,6 +215,8 @@ def inspect(root, label):
     for repo, platform, name, b in go:
         ins.check(b.get("vcs.modified") == "false", f"{repo} {platform} {name} built from modified sources")
         ins.check(b.get("CGO_ENABLED") == "0", f"{repo} {platform} {name} built with CGO_ENABLED={b.get('CGO_ENABLED')}")
+        if release is not None:
+            ins.check(b["go"] == release["go"], f"{repo} {platform} {name} uses Go {b['go']}")
     if inputs is not None:
         ins.check(revisions == [inputs.get("source")], f"pilot revision {revisions} is not the recorded source {inputs.get('source')}")
         refs = {r["ref_name"] for r in report.values()}

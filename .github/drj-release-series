@@ -1,0 +1,8 @@
+# source-sha<TAB>stable-patch-id<TAB>resolution<TAB>changed-files
+# Paths are sorted. The patch ID excludes this manifest's contents.
+# Series-source names the locally authored commit before adding the manifest.
+62af5aefd339c3b3fe3170ec16374501d51e9f4a	211b0320989dd46e8fbdbc40e5626e26635be136	clean	.github/workflows/native-oci-build.yml,tools/docker-builder/pilot_only_workflow_test.go,tools/docker-builder/proxy_workflow_test.go,tools/docker-builder/source_guard_test.go
+f7a9a8ec0fbdb5ebe68a2fcecfafafa896a8b2a9	13d1982e983dc520753615136c2888e7547e04cd	clean	.github/workflows/native-oci-build.yml,tools/docker-builder/oci_test.go,tools/docker-builder/pilot_only_workflow_test.go
+ae17a5737bfc7ce1d9b9b91bc6f51b0ac00d16bc	25eea19065688c2f55e103190f10d6e3baa3aedd	clean	tools/docker-builder/inspect_oci.py,tools/docker-builder/inspect_oci_test.go
+a324dd6b45de7e94dfd465df61b6f542931c20a5	5be66970029f2b5fc9885a7e1058e999c96fecf4	clean	.github/workflows/native-image-inputs.yml
+d5295ef45c267d2af0d0245ee06305ca1193a8f5	a7710940a01f05079b76c82cdf06475a8125e2d1	authored	.github/drj-release-inputs.json,.github/drj-release-series,.github/workflows/native-oci-build.yml,.github/workflows/release-series.yml,tools/docker-builder/inspect_oci.py,tools/docker-builder/proxy_workflow_test.go,tools/docker-builder/release_pilot.py,tools/docker-builder/release_series.py,tools/docker-builder/release_workflow_test.go,tools/docker-builder/source_guard_test.go
