@@ -1,0 +1,46 @@
+name: Release series
+
+on:
+  pull_request:
+    branches:
+      - release-1.31.1-drj.3
+      - agent/istio-drj3-*
+  push:
+    branches:
+      - release-1.31.1-drj.3
+
+permissions:
+  contents: read
+
+jobs:
+  release-series:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the patch series
+        run: |
+          set -euo pipefail
+          python3 tools/docker-builder/release_series.py \
+            "$(git rev-parse HEAD)" "$(git rev-parse refs/remotes/origin/main)"
+  release-xds:
+    needs: release-series
+    runs-on: ubuntu-24.04
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Read the release Go version
+        id: toolchain
+        run: jq -er '"version=" + (.go | ltrimstr("go"))' .github/drj-release-inputs.json >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: false
+      - run: go test -mod=readonly ./pilot/pkg/xds/... ./pkg/xds/... ./pilot/pkg/networking/core/...

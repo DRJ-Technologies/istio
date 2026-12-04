@@ -61,12 +61,12 @@ func TestNativeOCISourceGuard(t *testing.T) {
 		case strings.HasPrefix(step.Uses, "actions/checkout@"):
 			path, _ := step.With["path"].(string)
 			checkoutPaths = append(checkoutPaths, path)
-		case strings.HasPrefix(step.Uses, "actions/setup-go@"):
+		case strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["go-version-file"] != nil:
 			goVersionFile, _ = step.With["go-version-file"].(string)
 		case step.Name == "Build native multiarch OCI layouts":
 			script, buildStep = step.Run, i
 			// Every component, or pilot alone for a referenced pilot-only build.
-			if step.Env["BUILD_TARGETS"] != "${{ inputs.proxy_run_id == '' && 'pilot,proxyv2,install-cni,ztunnel' || 'pilot' }}" {
+			if step.Env["BUILD_TARGETS"] != "${{ github.ref == 'refs/heads/main' && inputs.proxy_run_id == '' && 'pilot,proxyv2,install-cni,ztunnel' || 'pilot' }}" {
 				t.Fatal("component selection must follow the pilot-only input")
 			}
 		case strings.HasPrefix(step.Uses, "actions/upload-artifact@"):
