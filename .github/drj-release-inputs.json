@@ -1,0 +1,26 @@
+{
+  "go": "go1.26.6",
+  "distroless_base": "registry.istio.io/release/distroless@sha256:7952c9da0616f71111c197b8cf20563ea4139286f317c4f62af2ee633ebe2e6e",
+  "buildx": "v0.30.1",
+  "proxy_sha": "6728c1855b8d996583a654068f2965f5fe5efd5f",
+  "ztunnel_sha": "1937afc6a913b0811eb70398d0ce524be7872161",
+  "envoy": {
+    "asset_tag": "native-envoy-37517697109",
+    "run": 37517697109,
+    "index_digest": "sha256:bc7aa3594732a246da28dd4a05f30670007bb63ede99a319bb2e08ff0bfe5e5f",
+    "platforms": {
+      "amd64": {
+        "digest": "sha256:a456716ce32380c193e6c7a980fef68324f3cc823507245c93945f154bae1419",
+        "sha256": "c1e156fb9aa7fd4f5153c54f6f4770b5ae8bfecde42b3e1dbe2d4b327467887e",
+        "elf_class": "ELF64",
+        "elf_machine": 62
+      },
+      "arm64": {
+        "digest": "sha256:e63e05473976f64ca466c3dc72fcf8b31edce071b0db20cef9b704373199e123",
+        "sha256": "f4e2fab318beabb94f90f37091a14380d572e201d8f52c6f45dd9a2a1efdc929",
+        "elf_class": "ELF64",
+        "elf_machine": 183
+      }
+    }
+  }
+}
