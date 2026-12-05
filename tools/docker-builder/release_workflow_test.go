@@ -30,20 +30,29 @@ import (
 func TestReleaseSeriesFence(t *testing.T) {
 	for _, tc := range []struct{ name, finding string }{
 		{name: "reviewed order"},
-		{name: "held patch in manifest", finding: "matches a held patch"},
-		{name: "unlisted main patch in manifest", finding: "matches an unlisted fork-main patch"},
+		{name: "omitted source", finding: "release series omits an old release source"},
+		{name: "reordered", finding: "differs from the old release order or source"},
+		{name: "outside upstream base", finding: "release base is outside the candidate's first-parent history"},
+		{name: "absent upstream drop", finding: "is outside the release base"},
+		{name: "changed upstream drop", finding: "differs from dropped source"},
+		{name: "wrong author or message", finding: "differs from the source author or message"},
 		{name: "extra file", finding: "differs from the manifest patch ID"},
 		{name: "wrong file list", finding: "differs from the manifest files"},
-		{name: "wrong clean source", finding: "differs from its source patch"},
+		{name: "multiple resolutions"},
+		{name: "unlisted resolution", finding: "differs from untouched source hunks"},
+		{name: "reviewed added fixture"},
+		{name: "unlisted added fixture", finding: "has unreviewed added files"},
+		{name: "added production file", finding: "has unreviewed added files"},
+		{name: "added Go file named golden", finding: "has unreviewed added files"},
+		{name: "clean added fixture", finding: "clean release commit adds files"},
+		{name: "reviewed replacement"},
+		{name: "unlisted replacement message", finding: "differs from the source author or message"},
+		{name: "unexpected replacement", finding: "manifest row has an invalid resolution"},
+		{name: "held patch in manifest", finding: "matches a held patch"},
+		{name: "authored before sources complete", finding: "has unauthorized authored files or source"},
 		{name: "authored production file", finding: "has unauthorized authored files"},
-		{name: "hand-resolved test"},
-		{name: "hand-resolved production change", finding: "differs from untouched source hunks"},
-		{name: "source outside upstream", finding: "source is outside upstream release history"},
-		{name: "reviewed upstream rewrite"},
-		{name: "different upstream rewrite", finding: "source does not match the landed upstream patch"},
-		{name: "reordered", finding: "differs from the manifest patch ID"},
-		{name: "merge commit", finding: "is not single-parent"},
 		{name: "outside release first parent", finding: "outside the release branch's first-parent history"},
+		{name: "merge commit", finding: "is not single-parent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -59,133 +68,167 @@ func TestReleaseSeriesFence(t *testing.T) {
 				return strings.TrimSpace(string(out))
 			}
 			const manifest = ".github/drj-release-series"
-			write := func(name string) {
+			write := func(path, data string) {
 				t.Helper()
-				proxyFixtureWrite(t, filepath.Join(root, name), []byte(name+" fixture\n"), 0o600)
+				proxyFixtureWrite(t, filepath.Join(root, path), []byte(data+"\n"), 0o600)
+				git("add", path)
 			}
-			commit := func(file string) string {
+			commit := func(message string, files ...string) string {
 				t.Helper()
-				write(file)
-				git("add", file)
-				git("commit", "-qm", file)
+				for _, file := range files {
+					write(file, file+" fixture")
+				}
+				git("commit", "-qm", message)
 				return git("rev-parse", "HEAD")
 			}
 			patchID := func(sha string) string {
 				t.Helper()
-				patch := exec.Command("git", "patch-id", "--stable")
+				gitDiff := exec.Command("git", "diff", "--no-renames", "--binary", "--unified=0",
+					sha+"^1", sha, "--", ":(exclude)"+manifest)
+				gitDiff.Dir = root
+				diff, err := gitDiff.Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				patch := exec.Command("git", "patch-id", "--verbatim")
 				patch.Dir = root
-				patch.Stdin = strings.NewReader(git("diff", "--binary", sha+"^1", sha, "--", ":(exclude)"+manifest) + "\n")
+				patch.Stdin = strings.NewReader(string(diff))
 				out, err := patch.Output()
 				if err != nil || len(strings.Fields(string(out))) != 2 {
 					t.Fatalf("patch ID: %v %s", err, out)
 				}
 				return strings.Fields(string(out))[0]
 			}
-			row := func(sha, file string) string {
-				t.Helper()
-				return fmt.Sprintf("%s\t%s\tclean\t%s\n", sha, patchID(sha), file)
+			row := func(source, commit, resolution, files string) string {
+				return fmt.Sprintf("%s\t%s\t%s\t%s\n", source, patchID(commit), resolution, files)
 			}
 			git("init", "-q")
 			git("config", "user.name", "Fixture")
 			git("config", "user.email", "fixture@example.com")
-			base := commit("base")
-			held := commit("held")
-			unknown := commit("unlisted")
-			first := commit("first")
-			forkMain := commit("second")
-			git("checkout", "-q", "--detach", base)
-			write("production.go")
-			write("test.go")
-			git("add", "production.go", "test.go")
-			git("commit", "-qm", "source with test")
-			handSource := git("rev-parse", "HEAD")
+			oldBase := commit("old base", "base")
+			first := commit("first", "first")
+			last := commit("last", "code.go", "fixture.go", "test.go")
+			git("checkout", "-q", "--detach", oldBase)
+			held := commit("held", "held")
+			git("checkout", "-q", "--detach", oldBase)
+			base := commit("new upstream base", "upstream")
+			if tc.name == "outside upstream base" {
+				git("checkout", "-q", "--detach", oldBase)
+			}
 
-			git("checkout", "-q", "--detach", base)
-			if tc.name == "reordered" {
-				git("cherry-pick", "-x", forkMain, first)
-			} else {
-				git("cherry-pick", "-x", first, forkMain)
+			var rows string
+			switch tc.name {
+			case "reordered":
+				git("cherry-pick", last, first)
+				rows = row(last, last, "clean", "code.go,fixture.go,test.go") +
+					row(first, first, "clean", manifest+",first")
+			default:
+				git("cherry-pick", first)
+				rows = row(first, first, "clean", "first")
+				if tc.name == "omitted source" {
+					rows = row(first, first, "clean", manifest+",first")
+					break
+				}
+				if tc.name == "authored before sources complete" {
+					authored := commit("authored between sources", ".github/authored")
+					rows += row("-", authored, "authored", ".github/authored")
+				}
+				git("cherry-pick", last)
+				resolution := "clean"
+				if tc.name == "multiple resolutions" || tc.name == "unlisted resolution" {
+					write("fixture.go", "resolved fixture")
+					write("test.go", "resolved test")
+					git("commit", "--amend", "-q", "--no-edit")
+					resolution = "resolved:fixture.go#fixture"
+					if tc.name == "multiple resolutions" {
+						resolution += ";test.go#test"
+					}
+				}
+				addedFixture := tc.name == "reviewed added fixture" || tc.name == "unlisted added fixture" || tc.name == "clean added fixture"
+				if addedFixture {
+					write("render.golden", "reviewed output")
+					git("commit", "--amend", "-q", "--no-edit")
+					resolution = "resolved:fixture.go#fixture"
+					if tc.name == "reviewed added fixture" {
+						resolution += ";render.golden#rendered output"
+					}
+					if tc.name == "clean added fixture" {
+						resolution = "clean"
+					}
+				}
+				var addedProduction string
+				switch tc.name {
+				case "added production file":
+					addedProduction = "unreviewed.go"
+				case "added Go file named golden":
+					addedProduction = "x.golden.go"
+				}
+				if addedProduction != "" {
+					write(addedProduction, "new production source")
+					git("commit", "--amend", "-q", "--no-edit")
+					resolution = "resolved:" + addedProduction + "#new production source"
+				}
+				if tc.name == "reviewed replacement" || tc.name == "unexpected replacement" || tc.name == "unlisted replacement message" {
+					resolution = "replacement:fixture.go#generated replacement"
+				}
+				if tc.name == "reviewed replacement" || tc.name == "unlisted replacement message" || tc.name == "wrong author or message" {
+					git("commit", "--amend", "-qm", "changed message")
+				}
+				candidate := git("rev-parse", "HEAD")
+				files := manifest + ",code.go,fixture.go,test.go"
+				if addedFixture {
+					files = manifest + ",code.go,fixture.go,render.golden,test.go"
+				}
+				if addedProduction != "" {
+					files += "," + addedProduction
+				}
+				switch tc.name {
+				case "extra file":
+					write("extra", "unlisted edit")
+				case "wrong file list":
+					files = manifest + ",code.go,fixture.go,other"
+				case "held patch in manifest", "merge commit", "authored production file":
+					files = "code.go,fixture.go,test.go"
+				}
+				rows += row(last, candidate, resolution, files)
 			}
 			releaseLine := git("rev-parse", "HEAD")
-			if tc.name == "extra file" {
-				write("extra")
-				git("add", "extra")
-			}
-
-			rows := row(first, "first") + row(forkMain, manifest+",second")
 			switch tc.name {
-			case "held patch in manifest", "unlisted main patch in manifest":
-				sneaked := held
-				if tc.name == "unlisted main patch in manifest" {
-					sneaked = unknown
-				}
-				git("cherry-pick", "-x", sneaked)
-				// Give the patch a different source so detection requires the
-				// actual patch fingerprint, even when someone edits the manifest.
-				git("commit", "--amend", "-qm", "fixture\n\nSeries-source: "+base)
-				rows = row(first, "first") + row(forkMain, "second") +
-					fmt.Sprintf("%s\t%s\tclean\t%s,%s\n", base, patchID(sneaked), manifest, git("show", "-s", "--format=%s", sneaked))
-			case "wrong clean source", "authored production file":
-				source := commit("production.go")
-				resolution := "authored"
-				if tc.name == "wrong clean source" {
-					source, resolution = first, "clean"
-					git("commit", "--amend", "-qm", "fixture\n\n(cherry picked from commit "+source+")")
-				} else {
-					git("commit", "--amend", "-qm", "fixture\n\nSeries-source: "+source)
-				}
-				rows = row(first, "first") + row(forkMain, "second") +
-					fmt.Sprintf("%s\t%s\t%s\t%s,production.go\n", source, patchID(git("rev-parse", "HEAD")), resolution, manifest)
-			case "hand-resolved test", "hand-resolved production change", "source outside upstream",
-				"reviewed upstream rewrite", "different upstream rewrite":
-				git("cherry-pick", "-x", handSource)
-				proxyFixtureWrite(t, filepath.Join(root, "test.go"), []byte("resolved test\n"), 0o600)
-				if tc.name == "hand-resolved production change" {
-					proxyFixtureWrite(t, filepath.Join(root, "production.go"), []byte("modified production source\n"), 0o600)
-				}
-				git("commit", "--amend", "-qa", "--no-edit")
-				handHead := git("rev-parse", "HEAD")
-				rows = row(first, "first") + row(forkMain, "second") +
-					fmt.Sprintf("%s\t%s\thand-resolved:test.go#TestFixture\t%s,production.go,test.go\n",
-						handSource, patchID(handHead), manifest)
-			case "wrong file list":
-				rows = row(first, "other") + row(forkMain, manifest+",second")
+			case "held patch in manifest":
+				git("cherry-pick", held)
+				rows += row("-", held, "authored", manifest+",held")
 			case "merge commit":
 				git("merge", "-q", "--no-ff", "-m", "merge fixture", held)
-				rows = row(first, "first") + row(forkMain, "second") + row(held, manifest+",held")
+				rows += "unused\n"
+			case "authored production file":
+				extra := commit("extra", "production.go")
+				rows += row("-", extra, "authored", manifest+",production.go")
 			}
-			proxyFixtureWrite(t, filepath.Join(root, manifest), []byte(rows), 0o600)
-			git("add", manifest)
+			write(manifest, rows)
 			git("commit", "--amend", "--no-edit", "-q")
 			head := git("rev-parse", "HEAD")
 			if tc.name != "outside release first parent" {
 				releaseLine = head
 			}
-			upstreamLine := handSource
-			rewrite := ""
-			if tc.name == "source outside upstream" {
-				upstreamLine = forkMain
-			}
-			if tc.name == "reviewed upstream rewrite" {
-				rewrite = git("commit-tree", git("rev-parse", handSource+"^{tree}"), "-p", base, "-m", "landed upstream")
-				upstreamLine = rewrite
-			}
-			if tc.name == "different upstream rewrite" {
-				rewrite, upstreamLine = forkMain, forkMain
-			}
 			script := `import sys
 sys.path.insert(0, sys.argv[1])
-from release_series import UPSTREAM_REWRITES, check
-if sys.argv[9]:
-    UPSTREAM_REWRITES[sys.argv[8]] = sys.argv[9]
+from release_series import check
+base, head, old_base, last, held, release_line, case = sys.argv[2:9]
+dropped = {}
+if case == "absent upstream drop":
+    dropped[last] = (held, None)
+elif case == "changed upstream drop":
+    dropped[last] = (base, ())
+replaced = (last,) if case in ("reviewed replacement", "unlisted replacement message") else ()
+messages = {last: "changed message\n"} if case == "reviewed replacement" else {}
 try:
-    check(*sys.argv[2:5], (sys.argv[5],), sys.argv[6], upstream_line=sys.argv[7])
+    check(base, head, old_base, last, (held,), dropped=dropped, replaced=replaced,
+          replacement_messages=messages, release_line=release_line)
 except ValueError as error:
     sys.exit(str(error))
 `
 			cmd := exec.Command("python3", "-B", "-c", script,
-				filepath.Join(testenv.IstioSrc, "tools/docker-builder"), base, head, forkMain, held, releaseLine,
-				upstreamLine, handSource, rewrite)
+				filepath.Join(testenv.IstioSrc, "tools/docker-builder"), base, head, oldBase, last, held, releaseLine, tc.name)
 			cmd.Dir = root
 			out, err := cmd.CombinedOutput()
 			if tc.finding == "" && err != nil || tc.finding != "" && (err == nil || !strings.Contains(string(out), tc.finding)) {

@@ -3,11 +3,11 @@ name: Release series
 on:
   pull_request:
     branches:
-      - release-1.31.1-drj.3
-      - agent/istio-drj3-*
+      - release-1.31.5-drj.1
+      - agent/rebase-1.31.5-istio-*
   push:
     branches:
-      - release-1.31.1-drj.3
+      - release-1.31.5-drj.1
 
 permissions:
   contents: read
@@ -24,10 +24,8 @@ jobs:
       - name: Check the patch series
         run: |
           set -euo pipefail
-          python3 tools/docker-builder/release_series.py \
-            "$(git rev-parse HEAD)" "$(git rev-parse refs/remotes/origin/main)"
+          python3 tools/docker-builder/release_series.py "$(git rev-parse HEAD)"
   release-xds:
-    needs: release-series
     runs-on: ubuntu-24.04
     env:
       GOTOOLCHAIN: local
@@ -43,4 +41,19 @@ jobs:
         with:
           go-version: ${{ steps.toolchain.outputs.version }}
           cache: false
-      - run: go test -mod=readonly ./pilot/pkg/xds/... ./pkg/xds/... ./pilot/pkg/networking/core/...
+      - name: Check regenerated module files
+        run: go mod tidy -diff
+      - name: Test xDS and ambient authorization
+        run: >-
+          go test -mod=readonly
+          ./pilot/pkg/xds/...
+          ./pkg/xds/...
+          ./pilot/pkg/networking/core/...
+          ./pilot/pkg/serviceregistry/ambient/...
+      - name: Verify chart and injection renders
+        run: >-
+          go test -mod=readonly
+          -run '^(TestRender|TestZtunnelTrustDomainsMount|TestInjection|TestConfigureIstioGateway|TestDomainBundleNative.*Projection)$'
+          ./operator/pkg/helm
+          ./pkg/kube/inject
+          ./pilot/pkg/config/kube/gatewaycommon

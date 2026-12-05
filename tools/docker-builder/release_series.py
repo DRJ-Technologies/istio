@@ -19,23 +19,36 @@ import re
 import subprocess
 import sys
 
-BASE = "3e7ac127f757dd3a5134a0fb2464ee2dfd3712e3"
+BASE = "410a6f8663ca5b037432b1bde1046247c7cb1b2b"
+SOURCE_BASE = "190ae921b848ec010b8be4457533837ed8fce258"
+SOURCE_HEAD = "e8e3f8169301cca78f2fddd9e622c9958a060670"
 HELD = (
     "4f1bdb81215b3c2512770f15ff738c13a5d5b9dc",
     "2f1b12db36d9e9020ba579b723183feab07c25ee",
     "4d6d29f55cb8f503379cd74f9a3b4dcc24c8866c",
 )
-MANIFEST = ".github/drj-release-series"
-UPSTREAM = "https://github.com/istio/istio.git"
-UPSTREAM_REF = "refs/heads/release-1.31"
-UPSTREAM_TRACKING = "refs/remotes/release-fence/release-1.31"
-# The reviewed source for istio/istio#63118 was rewritten when it landed.
-UPSTREAM_REWRITES = {
-    "3eb347087fd967e92b34586edb9ab85b83daef20": "936d0a59c2ca23f66d52b1426333bb3c0409cf62",
+# Map each omitted source to its upstream replacement. None means
+# ancestry only, while an empty tuple compares the whole patch.
+DROPPED = {
+    "b330ce43c7b29fd6a8ffc0aaadfdbd861be42298": (BASE, None),
+    "3f0cfab0a15893cabc5767bcbf85004a1619af45": ("fd1d9adc5649a4fa151ac8c2a33f5f7647446902", None),
+    "d06c0a07b8ba1a60790fdac08a6c5a99c3dbf8a5": ("3eb347087fd967e92b34586edb9ab85b83daef20", ()),
+    "1fa947044ec387cfe0fa67de7df783a565aca844": ("25e57677be7f3a9fffcac256792b74b15e1487b2", ()),
+    "e8e3f8169301cca78f2fddd9e622c9958a060670": (
+        "19855f362935a312484586d42c51e7f911eaeb2f",
+        ("pilot/pkg/networking/core/cluster_waypoint.go",),
+    ),
 }
-AUTHORED_PATHS = (".github/", "tools/docker-builder/", "releasenotes/")
+REPLACED = (
+    "55ca434e02ef56c4d54075407d30b6c2be2bd979",
+    "8a225fab41065529d6f685adbdc2c9eac486fa03",
+)
+REPLACEMENT_MESSAGES = {
+    "8a225fab41065529d6f685adbdc2c9eac486fa03": "fix(build): require the Go 1.26.11 security patch\n",
+}
+MANIFEST = ".github/drj-release-series"
+AUTHORED_PATHS = (".github/", "tools/docker-builder/")
 SHA = re.compile(r"[0-9a-f]{40}")
-SOURCE = re.compile(r"^(?:\(cherry picked from commit ([0-9a-f]{40})\)|Series-source: ([0-9a-f]{40}))$", re.MULTILINE)
 
 
 def git(*args):
@@ -47,13 +60,15 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def patch_id(commit, files=()):
-    # Manifest bytes cannot contribute to the ID recorded inside the manifest.
-    # The manifest path still contributes to the changed-file list.
+def patch_id(commit, files=(), *, held=False):
+    # Zero context tolerates changes beside the patch. The manifest cannot
+    # contribute its own digest. Also check held patches without whitespace
+    # so reindentation alone cannot bring them back.
     diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary",
-               f"{commit}^1", commit, "--", f":(exclude){MANIFEST}",
+               "--unified=0", f"{commit}^1", commit, "--", f":(exclude){MANIFEST}",
                *(f":(literal){path}" for path in files))
-    result = subprocess.check_output(["git", "patch-id", "--stable"], input=diff).split()
+    mode = "--stable" if held else "--verbatim"
+    result = subprocess.check_output(["git", "patch-id", mode], input=diff).split()
     return result[0].decode() if result else None
 
 
@@ -62,88 +77,117 @@ def changed_files(commit):
     return sorted(output.decode().split("\0")[:-1])
 
 
-def ancestor(commit, branch):
-    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, branch], check=False).returncode == 0
+def author_and_message(commit):
+    fields = git("show", "-s", "--format=format:%an%x00%ae%x00%aI%x00%B", commit).split(b"\0", 3)
+    return fields[:3], fields[3]
 
 
-def check(base, head, fork_main, held, release_line=None, *, upstream_line=None):
-    require(all(SHA.fullmatch(sha) for sha in (base, head, fork_main, *held)),
-            "expected full commit SHAs")
+def fixture_path(path):
+    if path.startswith("manifests/"):
+        return False
+    basename = path.rsplit("/", 1)[-1]
+    return (basename.endswith("_test.go")
+            or (".golden" in basename and not basename.endswith(".go"))
+            or "/testdata/" in f"/{path}")
+
+
+def check(base, head, source_base, source_head, held, *, dropped=None, replaced=(),
+          replacement_messages=None, release_line=None):
+    dropped = dropped or {}
+    replacement_messages = replacement_messages or {}
+    require(set(replacement_messages) <= set(replaced), "message override is outside the replacement sources")
+    upstream_picks = tuple(upstream for upstream, _ in dropped.values())
+    revisions = (base, head, source_base, source_head, *held, *dropped, *upstream_picks, *replaced)
+    require(all(SHA.fullmatch(sha) for sha in revisions), "expected full commit SHAs")
     require(base in git("rev-list", "--first-parent", head).decode().splitlines(),
             "release base is outside the candidate's first-parent history")
-    require(ancestor(base, fork_main), "release base is outside fork main history")
     if release_line is not None:
         require(SHA.fullmatch(release_line), "expected a full release branch SHA")
         require(head in git("rev-list", "--first-parent", release_line).decode().splitlines(),
                 "candidate is outside the release branch's first-parent history")
 
+    sources = git("rev-list", "--reverse", "--topo-order", "--no-merges",
+                  f"{source_base}..{source_head}").decode().splitlines()
+    require(set(dropped) <= set(sources), "dropped patch is outside the old release series")
+    for source, (upstream, paths) in dropped.items():
+        ancestry = subprocess.run(["git", "merge-base", "--is-ancestor", upstream, base], check=False)
+        require(ancestry.returncode == 0, f"upstream commit {upstream} for dropped source {source} is outside the release base")
+        if paths is not None:
+            expected = patch_id(source, paths)
+            require(expected is not None and expected == patch_id(upstream, paths),
+                    f"upstream commit {upstream} differs from dropped source {source}")
+    sources = [source for source in sources if source not in dropped]
     commits = git("rev-list", "--first-parent", "--reverse", f"{base}..{head}").decode().splitlines()
     manifest = git("show", f"{head}:{MANIFEST}").decode()
     rows = [line.split("\t") for line in manifest.splitlines() if line and not line.startswith("#")]
     require(commits and len(commits) == len(rows), "release commit count differs from manifest")
 
-    denied = {patch_id(commit) for commit in held}
+    denied = {patch_id(commit, held=True) for commit in held}
     require(None not in denied, "held commit is missing a patch ID")
-    main_sources = {}
-    main_commits = set(git("rev-list", f"{base}..{fork_main}").decode().splitlines())
-    use_network = upstream_line is None
-    for commit in main_commits:
-        main_sources.setdefault(patch_id(commit), set()).add(commit)
-
-    for position, (commit, row) in enumerate(zip(commits, rows), start=1):
+    position = 0
+    for commit, row in zip(commits, rows):
         require(len(git("rev-list", "--parents", "-n", "1", commit).split()) == 2,
-                f"release commit {position} is not single-parent")
-        require(len(row) == 4, f"manifest row {position} must have four columns")
+                "release commit is not single-parent")
+        require(len(row) == 4, "manifest row must have four columns")
         source, expected, resolution, files = row
-        paths = files.split(",")
-        require(SHA.fullmatch(source) and SHA.fullmatch(expected), f"manifest row {position} has an invalid SHA")
-        require(resolution in ("clean", "authored") or resolution.startswith("hand-resolved:"),
-                f"manifest row {position} has an invalid resolution")
+        actual_paths = changed_files(commit)
+        require(SHA.fullmatch(expected), "manifest row has an invalid patch ID")
+        require(patch_id(commit, held=True) not in denied and source not in held and commit not in held,
+                "release commit matches a held patch")
         actual = patch_id(commit)
-        require(actual not in denied and source not in held and commit not in held,
-                f"release commit {position} matches a held patch")
-        require(actual == expected, f"release commit {position} differs from the manifest patch ID")
-        require(changed_files(commit) == paths, f"release commit {position} differs from the manifest files")
-        sources = SOURCE.findall(git("show", "-s", "--format=%B", commit).decode())
-        require(len(sources) == 1 and source in sources[0],
-                f"release commit {position} source differs from the manifest")
-        # A source commit and the merge that landed it can have the same patch
-        # ID. In that case only the explicitly named source may supply the row.
-        require(actual not in main_sources or source in main_sources[actual],
-                f"release commit {position} matches an unlisted fork-main patch")
+        require(actual == expected, "release commit differs from the manifest patch ID")
+        require(actual_paths == files.split(","), "release commit differs from the manifest files")
         if resolution == "authored":
-            require(not sources[0][0] and all(path.startswith(AUTHORED_PATHS) for path in paths),
-                    f"release commit {position} has unauthorized authored files or source")
+            require(source == "-" and position == len(sources)
+                    and all(path.startswith(AUTHORED_PATHS) for path in actual_paths),
+                    "release commit has unauthorized authored files or source")
             continue
-        require(sources[0][0] == source, f"release commit {position} requires a cherry-pick source")
-        if source not in main_commits:
-            if upstream_line is None:
-                git("fetch", "--no-tags", "--no-write-fetch-head", UPSTREAM, f"+{UPSTREAM_REF}:{UPSTREAM_TRACKING}")
-                upstream_line = git("rev-parse", UPSTREAM_TRACKING).decode().strip()
-            landed = UPSTREAM_REWRITES.get(source, source)
-            require(ancestor(landed, upstream_line), f"release commit {position} source is outside upstream release history")
-            if landed != source:
-                if use_network:
-                    git("fetch", "--no-tags", "--no-write-fetch-head", UPSTREAM, source)
-                require(changed_files(source) == changed_files(landed) and patch_id(source) == patch_id(landed),
-                        f"release commit {position} source does not match the landed upstream patch")
-        if resolution == "clean":
-            require(patch_id(source) == actual, f"release commit {position} differs from its source patch")
+
+        require(position < len(sources) and source == sources[position],
+                "release commit differs from the old release order or source")
+        position += 1
+        source_author, source_message = author_and_message(source)
+        author, message = author_and_message(commit)
+        if source in replacement_messages:
+            message_matches = message == replacement_messages[source].encode()
         else:
-            path, separator, hunk = resolution.removeprefix("hand-resolved:").partition("#")
-            source_paths = set(changed_files(source))
-            reviewed = sorted(set(paths) - {MANIFEST, path})
-            require(separator and hunk and path in source_paths and path in paths and reviewed,
-                    f"manifest row {position} must name a resolved file and hunk")
-            require(reviewed == sorted(source_paths - {path}) and
-                    patch_id(source, reviewed) == patch_id(commit, reviewed),
-                    f"release commit {position} differs from untouched source hunks")
+            message_matches = message.rstrip(b"\n") == source_message.rstrip(b"\n")
+        require(author == source_author and message_matches,
+                "release commit differs from the source author or message")
+        source_paths = set(changed_files(source)) - {MANIFEST}
+        candidate_paths = set(actual_paths) - {MANIFEST}
+        require(source_paths <= candidate_paths, "release commit omits source files")
+        added = candidate_paths - source_paths
+        if resolution == "clean":
+            require(not added, "clean release commit adds files")
+            require(source not in replaced and actual == patch_id(source),
+                    "release commit differs from its source patch")
+            continue
+
+        kind, _, notes = resolution.partition(":")
+        require(kind == ("replacement" if source in replaced else "resolved"),
+                "manifest row has an invalid resolution")
+        resolved = set()
+        for note in notes.split(";"):
+            path, separator, hunk = note.partition("#")
+            require(path in candidate_paths and separator and hunk and path not in resolved,
+                    "manifest row must name each resolved file and hunk")
+            resolved.add(path)
+        require(not added or kind == "resolved" and added <= resolved and all(fixture_path(path) for path in added),
+                "release commit has unreviewed added files")
+        untouched = sorted(source_paths - resolved)
+        if untouched:
+            require(patch_id(source, untouched) == patch_id(commit, untouched),
+                    "release commit differs from untouched source hunks")
+    require(position == len(sources), "release series omits an old release source")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4):
-        sys.exit("usage: release_series.py <candidate-sha> <fork-main-sha> [<release-branch-sha>]")
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: release_series.py <candidate-sha> [<release-branch-sha>]")
     try:
-        check(BASE, sys.argv[1], sys.argv[2], HELD, *sys.argv[3:])
+        check(BASE, sys.argv[1], SOURCE_BASE, SOURCE_HEAD, HELD, dropped=DROPPED, replaced=REPLACED,
+              replacement_messages=REPLACEMENT_MESSAGES,
+              release_line=sys.argv[2] if len(sys.argv) == 3 else None)
     except (ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"release series: {error}")
