@@ -83,7 +83,7 @@ def docker_base_layers(base):
 
 def provenance(artifact, pins, source, tag, mode, native_dir):
     require(re.fullmatch(r"[0-9a-f]{40}", source), "invalid Pilot source SHA")
-    require(re.fullmatch(r"1\.31\.1-drj\.3-r\.[1-9][0-9]*-distroless", tag), "invalid Pilot artifact tag")
+    require(re.fullmatch(r"1\.31\.5-drj\.1-r\.[1-9][0-9]*-distroless", tag), "invalid Pilot artifact tag")
     dependencies(pins)
     runner = os.environ.get("ImageVersion")
     require(runner, "hosted runner ImageVersion is missing")
