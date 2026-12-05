@@ -306,9 +306,9 @@ func TestReleasePilotEnvoy(t *testing.T) {
 }
 
 func TestReleasePilotWorkflowRef(t *testing.T) {
-	const release = "refs/heads/release-1.31.1-drj.3"
-	const tag = "refs/tags/1.31.1-drj.3-r.2"
-	const artifact = "1.31.1-drj.3-r.2-distroless"
+	const release = "refs/heads/release-1.31.5-drj.1"
+	const tag = "refs/tags/1.31.5-drj.1-r.2"
+	const artifact = "1.31.5-drj.1-r.2-distroless"
 	for _, tc := range []struct {
 		name, ref, input, proxyRun, mode string
 	}{
@@ -316,8 +316,8 @@ func TestReleasePilotWorkflowRef(t *testing.T) {
 		{name: "matching tag", ref: tag, input: artifact, mode: "attested"},
 		{name: "full source fallback", ref: tag, input: artifact, mode: "full"},
 		{name: "other branch", ref: "refs/heads/other", input: artifact},
-		{name: "other tag", ref: "refs/tags/1.31.1-drj.3-r.1", input: artifact},
-		{name: "invalid artifact", ref: release, input: "1.31.1-drj.3-r.0-distroless"},
+		{name: "other tag", ref: "refs/tags/1.31.5-drj.1-r.1", input: artifact},
+		{name: "invalid artifact", ref: release, input: "1.31.5-drj.1-r.0-distroless"},
 		{name: "proxy override", ref: release, input: artifact, proxyRun: "123"},
 		{name: "tag points elsewhere", ref: release, input: artifact},
 		{name: "fence failure", ref: tag, input: artifact},
@@ -334,17 +334,16 @@ func TestReleasePilotWorkflowRef(t *testing.T) {
 set -euo pipefail
 test "$1" = rev-parse
 case "$2" in
-  'refs/tags/1.31.1-drj.3-r.2^{commit}')
+  'refs/tags/1.31.5-drj.1-r.2^{commit}')
     if [[ "$CASE" == 'tag points elsewhere' ]]; then echo other; else echo "$GITHUB_SHA"; fi ;;
-  refs/remotes/origin/main) echo main ;;
-  refs/remotes/origin/release-1.31.1-drj.3) echo release ;;
+  refs/remotes/origin/release-1.31.5-drj.1) echo release ;;
   *) exit 1 ;;
 esac
 `), 0o700)
 			proxyFixtureWrite(t, filepath.Join(commands, "python3"), []byte(`#!/bin/bash
 set -euo pipefail
 if [[ "$1" == tools/docker-builder/release_series.py ]]; then
-  test "$2 $3 $4" = "$GITHUB_SHA main release"
+  test "$2 $3" = "$GITHUB_SHA release"
   test "$CASE" != 'fence failure'
 else
   test "$*" = '-B tools/docker-builder/release_pilot.py .github/drj-release-inputs.json check-dependencies'
@@ -378,13 +377,21 @@ fi
 	}
 }
 
+func TestReleasePilotBuildHold(t *testing.T) {
+	cmd := exec.Command("bash", "-c", proxyWorkflowStep(t, "release", "Hold release builds"))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "disabled pending build qualification") {
+		t.Fatalf("release build hold: %v %s", err, out)
+	}
+}
+
 func TestReleasePilotOutput(t *testing.T) {
 	binary, revision := inspectGoBinary(t, "release-pilot", false)
 	goVersion, err := exec.Command("go", "env", "GOVERSION").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	const tag = "1.31.1-drj.3-r.2-distroless"
+	const tag = "1.31.5-drj.1-r.2-distroless"
 	for _, tc := range []struct{ name, finding string }{
 		{name: "clean"},
 		{name: "amd64 Envoy file", finding: "contains usr/local/bin/envoy"},
@@ -453,7 +460,7 @@ func TestReleasePilotProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const tag = "1.31.1-drj.3-r.2-distroless"
+	const tag = "1.31.5-drj.1-r.2-distroless"
 	for _, tc := range []struct{ name, finding string }{
 		{name: "attested"},
 		{name: "full"},
@@ -540,8 +547,8 @@ else:
 			cmd.Dir = root
 			cmd.Env = append(os.Environ(), "PATH="+filepath.Join(root, "bin")+":"+os.Getenv("PATH"),
 				"GOTOOLCHAIN=local", "ImageVersion="+runner, "CASE="+tc.name,
-				"GITHUB_RUN_ID=1234", "GITHUB_RUN_ATTEMPT=1", "GITHUB_REF=refs/tags/1.31.1-drj.3-r.2",
-				"GITHUB_WORKFLOW_REF=OWNER/REPO/.github/workflows/native-oci-build.yml@refs/tags/1.31.1-drj.3-r.2")
+				"GITHUB_RUN_ID=1234", "GITHUB_RUN_ATTEMPT=1", "GITHUB_REF=refs/tags/1.31.5-drj.1-r.2",
+				"GITHUB_WORKFLOW_REF=OWNER/REPO/.github/workflows/native-oci-build.yml@refs/tags/1.31.5-drj.1-r.2")
 			out, err := cmd.CombinedOutput()
 			proof, proofErr := os.ReadFile(filepath.Join(artifact, "release-provenance.json"))
 			if tc.finding != "" {

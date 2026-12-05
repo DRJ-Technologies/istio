@@ -6,7 +6,7 @@ name: Native OCI build
       artifact_tag:
         description: Immutable fork tag, including the distroless variant
         required: true
-        default: 1.31.1-drj.1-distroless
+        default: 1.31.5-drj.1-r.1-distroless
       proxy_run_id:
         description: >-
           Pilot only: a successful main run of this workflow whose native proxy
@@ -46,9 +46,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          branch='refs/heads/release-1.31.1-drj.3'
+          branch='refs/heads/release-1.31.5-drj.1'
           stem="${INPUT_ARTIFACT_TAG%-distroless}"
-          if [[ ! "$INPUT_ARTIFACT_TAG" =~ ^1\.31\.1-drj\.3-r\.[1-9][0-9]*-distroless$ ||
+          if [[ ! "$INPUT_ARTIFACT_TAG" =~ ^1\.31\.5-drj\.1-r\.[1-9][0-9]*-distroless$ ||
                 ( "$GITHUB_REF" != "$branch" && "$GITHUB_REF" != "refs/tags/$stem" ) ||
                 -n "$PROXY_RUN_ID" ]]; then
             echo 'Expected a release ref, its matching distroless tag, and no proxy run override' >&2
@@ -56,8 +56,7 @@ jobs:
           fi
           test "$(git rev-parse "refs/tags/$stem^{commit}")" = "$GITHUB_SHA"
           python3 tools/docker-builder/release_series.py "$GITHUB_SHA" \
-            "$(git rev-parse refs/remotes/origin/main)" \
-            "$(git rev-parse refs/remotes/origin/release-1.31.1-drj.3)"
+            "$(git rev-parse refs/remotes/origin/release-1.31.5-drj.1)"
           pins=.github/drj-release-inputs.json
           python3 -B tools/docker-builder/release_pilot.py "$pins" check-dependencies
           mode=attested
@@ -69,6 +68,10 @@ jobs:
             printf 'proxy=%s\n' "$(jq -er '.proxy_sha' "$pins")"
             printf 'ztunnel=%s\n' "$(jq -er '.ztunnel_sha' "$pins")"
           } >> "$GITHUB_OUTPUT"
+      - name: Hold release builds
+        run: |
+          echo 'Native builds for this release line are disabled pending build qualification' >&2
+          exit 1
 
   proxy:
     needs: [release]
@@ -407,7 +410,7 @@ jobs:
       run:
         working-directory: istio
     env:
-      VERSION: 1.31.1
+      VERSION: 1.31.5
       BUILD_WITH_CONTAINER: '0'
       CGO_ENABLED: '0'
       HUB: localhost/istio
